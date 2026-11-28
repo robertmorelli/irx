@@ -2,6 +2,8 @@
 # Triage worker: takes runs from findings/forever/queue in order and gives each to a one-shot
 # LLM CLI run, trying IRX_TRIAGE_MODELS in order (each falls through to the next when out of quota).
 # Runs with no findings are marked clean without calling the CLI.
+# With the claude backend the first pass is cheap (IRX_TRIAGE_MODELS, IRX_TRIAGE_EFFORT); a run whose report is
+# not a plain "clean" verdict, or that touched the ledger, is triaged again from scratch by IRX_TRIAGE_ESCALATE.
 # Backend (IRX_TRIAGE_CLI): agy (Antigravity), claude (Claude Code, print mode) or codex (Codex CLI, exec mode); default: agy if on PATH.
 # Reports: findings/forever/triage/<run>.md; CLI transcripts: findings/forever/triage/<run>.log
 set -u
@@ -12,7 +14,10 @@ HOST=$(hostname -s)
 CLI=${IRX_TRIAGE_CLI:-$(command -v agy >/dev/null && echo agy || echo claude)}
 if [ "$CLI" = agy ]; then DEF_MODELS="gemini-4-argon-medium gemini-4-hydrogen-medium claude-opus-5-5-low"
 elif [ "$CLI" = codex ]; then DEF_MODELS="gpt-6-sol"
-else DEF_MODELS="claude-opus-5-5"; fi
+else DEF_MODELS="claude-sonnet-5-5"; fi
+EFFORT=${IRX_TRIAGE_EFFORT:-low}
+ESCALATE=${IRX_TRIAGE_ESCALATE-claude-opus-5-5}
+[ "$CLI" = claude ] || ESCALATE=""
 MODELS=(${IRX_TRIAGE_MODELS:-$DEF_MODELS})
 # Ledger edits happen in a separate worktree on the ledger base (the fuzzer's checkout is never touched);
 # when triage adds ledger rows, the loop commits them on triage/<run> and, if gh is installed, opens a PR.
@@ -60,12 +65,21 @@ $(cat "$note")"
     elif [ "$CLI" = codex ]; then
       TMPDIR="$SCR" timeout 3000 codex exec -m "$MODEL" -c model_reasoning_effort=low --dangerously-bypass-approvals-and-sandbox "$prompt" < /dev/null > "$S/triage/$name.log" 2>&1
     else
-      TMPDIR="$SCR" CLAUDE_CODE_TMPDIR="$SCR" timeout 3000 claude -p "$prompt" --model "$MODEL" --dangerously-skip-permissions < /dev/null > "$S/triage/$name.log" 2>&1
+      TMPDIR="$SCR" CLAUDE_CODE_TMPDIR="$SCR" timeout 3000 claude -p "$prompt" --model "$MODEL" --effort "$EFFORT" --dangerously-skip-permissions < /dev/null > "$S/triage/$name.log" 2>&1
     fi
     rc=$?
     if [ "$rc" != 0 ] && out_of_quota "$S/triage/$name.log"; then echo "$(now) $name: $MODEL out of quota"; continue; fi
     ok=1; break
   done
+  # The cheap pass only gets the last word on a clean run.
+  if [ "$ok" = 1 ] && [ -n "$ESCALATE" ] && [ "$MODEL" != "$ESCALATE" ] && { ! head -8 "$S/triage/$name.md" 2>/dev/null | grep -qi "clean" || ! git -C "$WT" diff --quiet; }; then
+    echo "== triage $name: not clean on $MODEL, again on $ESCALATE $(now)"
+    mv -f "$S/triage/$name.md" "$S/triage/$name.$MODEL.md" 2>/dev/null; mv -f "$S/triage/$name.log" "$S/triage/$name.$MODEL.log" 2>/dev/null
+    git -C "$WT" reset -q --hard; rm -rf "$SCR"; mkdir -p "$SCR"
+    MODEL=$ESCALATE
+    TMPDIR="$SCR" CLAUDE_CODE_TMPDIR="$SCR" timeout 3000 claude -p "$prompt" --model "$MODEL" --dangerously-skip-permissions < /dev/null > "$S/triage/$name.log" 2>&1
+    rc=$?
+  fi
   # Nothing a triage session leaves behind may pile up: /tmp is a small tmpfs on the runners.
   rm -rf "$SCR"
   find /tmp -maxdepth 1 \( -name "irxtriage.*" -o -name "sh-np.*" \) -user "$(id -un)" -mmin +120 -exec rm -rf {} + 2>/dev/null
