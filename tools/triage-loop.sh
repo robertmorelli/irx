@@ -2,7 +2,7 @@
 # Triage worker: takes runs from findings/forever/queue in order and gives each to a one-shot
 # LLM CLI run, trying IRX_TRIAGE_MODELS in order (each falls through to the next when out of quota).
 # Runs with no findings are marked clean without calling the CLI.
-# Backend (IRX_TRIAGE_CLI): agy (Antigravity) or claude (Claude Code, print mode); default: agy if on PATH.
+# Backend (IRX_TRIAGE_CLI): agy (Antigravity), claude (Claude Code, print mode) or codex (Codex CLI, exec mode); default: agy if on PATH.
 # Reports: findings/forever/triage/<run>.md; CLI transcripts: findings/forever/triage/<run>.log
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
@@ -11,6 +11,7 @@ now() { date +%Y-%m-%dT%H:%M:%S%z; }
 HOST=$(hostname -s)
 CLI=${IRX_TRIAGE_CLI:-$(command -v agy >/dev/null && echo agy || echo claude)}
 if [ "$CLI" = agy ]; then DEF_MODELS="gemini-4-argon-medium gemini-4-hydrogen-medium claude-opus-5-5-low"
+elif [ "$CLI" = codex ]; then DEF_MODELS="gpt-6-astra"
 else DEF_MODELS="claude-opus-5-5"; fi
 MODELS=(${IRX_TRIAGE_MODELS:-$DEF_MODELS})
 # Ledger edits happen in a separate worktree on the ledger base (the fuzzer's checkout is never touched);
@@ -56,6 +57,8 @@ $(cat "$note")"
     echo "== triage $name ($n findings) cli=$CLI model=$MODEL $(now)"
     if [ "$CLI" = agy ]; then
       TMPDIR="$SCR" CLAUDE_CODE_TMPDIR="$SCR" timeout 3000 agy -p "$prompt" --model "$MODEL" --dangerously-skip-permissions --print-timeout 48m > "$S/triage/$name.log" 2>&1
+    elif [ "$CLI" = codex ]; then
+      TMPDIR="$SCR" timeout 3000 codex exec -m "$MODEL" -c model_reasoning_effort=high --dangerously-bypass-approvals-and-sandbox "$prompt" < /dev/null > "$S/triage/$name.log" 2>&1
     else
       TMPDIR="$SCR" CLAUDE_CODE_TMPDIR="$SCR" timeout 3000 claude -p "$prompt" --model "$MODEL" --dangerously-skip-permissions < /dev/null > "$S/triage/$name.log" 2>&1
     fi
