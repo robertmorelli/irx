@@ -11,7 +11,7 @@ now() { date +%Y-%m-%dT%H:%M:%S%z; }
 HOST=$(hostname -s)
 CLI=${IRX_TRIAGE_CLI:-$(command -v agy >/dev/null && echo agy || echo claude)}
 if [ "$CLI" = agy ]; then DEF_MODELS="gemini-4-argon-medium gemini-4-hydrogen-medium claude-opus-5-5-low"
-elif [ "$CLI" = codex ]; then DEF_MODELS="gpt-6-astra"
+elif [ "$CLI" = codex ]; then DEF_MODELS="gpt-6-sol"
 else DEF_MODELS="claude-opus-5-5"; fi
 MODELS=(${IRX_TRIAGE_MODELS:-$DEF_MODELS})
 # Ledger edits happen in a separate worktree on the ledger base (the fuzzer's checkout is never touched);
@@ -58,7 +58,7 @@ $(cat "$note")"
     if [ "$CLI" = agy ]; then
       TMPDIR="$SCR" CLAUDE_CODE_TMPDIR="$SCR" timeout 3000 agy -p "$prompt" --model "$MODEL" --dangerously-skip-permissions --print-timeout 48m > "$S/triage/$name.log" 2>&1
     elif [ "$CLI" = codex ]; then
-      TMPDIR="$SCR" timeout 3000 codex exec -m "$MODEL" -c model_reasoning_effort=high --dangerously-bypass-approvals-and-sandbox "$prompt" < /dev/null > "$S/triage/$name.log" 2>&1
+      TMPDIR="$SCR" timeout 3000 codex exec -m "$MODEL" -c model_reasoning_effort=low --dangerously-bypass-approvals-and-sandbox "$prompt" < /dev/null > "$S/triage/$name.log" 2>&1
     else
       TMPDIR="$SCR" CLAUDE_CODE_TMPDIR="$SCR" timeout 3000 claude -p "$prompt" --model "$MODEL" --dangerously-skip-permissions < /dev/null > "$S/triage/$name.log" 2>&1
     fi
